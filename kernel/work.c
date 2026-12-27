@@ -630,6 +630,7 @@ static void work_timeout_handler(struct _timeout *record)
 		return;
 	}
 	queue->finished = true;
+	flags_set(&queue->flags, 0);
 
 	k_spin_unlock(&work_lock, key);
 
@@ -643,6 +644,34 @@ static void work_timeout_handler(struct _timeout *record)
 		queue, space, name, work, handler);
 
 	k_thread_abort(queue->thread_id);
+
+	key = k_spin_lock(&work_lock);
+
+	flag_clear(&work->flags, K_WORK_RUNNING_BIT);
+	if (flag_test(&work->flags, K_WORK_FLUSHING_BIT)) {
+		finalize_flush_locked(work);
+	}
+	if (flag_test(&work->flags, K_WORK_CANCELING_BIT)) {
+		finalize_cancel_locked(work);
+	}
+
+	sys_snode_t *node;
+
+	while ((node = sys_slist_get(&queue->pending)) != NULL) {
+		struct k_work *pending = CONTAINER_OF(node, struct k_work, node);
+
+		flag_clear(&pending->flags, K_WORK_QUEUED_BIT);
+		if (flag_test(&pending->flags, K_WORK_FLUSHING_BIT)) {
+			finalize_flush_locked(pending);
+		}
+		if (flag_test(&pending->flags, K_WORK_CANCELING_BIT)) {
+			finalize_cancel_locked(pending);
+		}
+	}
+
+	(void)z_sched_wake_all(&queue->drainq, -ECANCELED, NULL);
+
+	k_spin_unlock(&work_lock, key);
 }
 
 static void work_timeout_start_locked(struct k_work_q *queue, struct k_work *work)
@@ -915,6 +944,12 @@ int k_work_queue_drain(struct k_work_q *queue,
 
 	int ret = 0;
 	k_spinlock_key_t key = k_spin_lock(&work_lock);
+
+	if (!flag_test(&queue->flags, K_WORK_QUEUE_STARTED_BIT)) {
+		k_spin_unlock(&work_lock, key);
+		SYS_PORT_TRACING_OBJ_FUNC_EXIT(k_work_queue, drain, queue, -ENODEV);
+		return -ENODEV;
+	}
 
 	if (((flags_get(&queue->flags)
 	      & (K_WORK_QUEUE_BUSY | K_WORK_QUEUE_DRAIN)) != 0U)

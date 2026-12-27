@@ -101,7 +101,14 @@ ZTEST(workqueue_work_timeout, test_workq_work_timeout)
 	 */
 	ret = k_thread_join(test_workq.thread_id, TEST_WORK_BLOCKING_DELAY);
 	if (IS_ENABLED(CONFIG_WORKQUEUE_WORK_TIMEOUT)) {
+		struct k_work_sync sync;
+
 		zassert_equal(ret, 0);
+		zassert_equal(k_work_submit_to_queue(&test_workq, &test_work0), -ENODEV);
+		zassert_equal(k_work_queue_drain(&test_workq, true), -ENODEV);
+		zassert_equal(k_work_queue_stop(&test_workq, K_NO_WAIT), -EALREADY);
+		(void)k_work_flush(&test_work_blocking, &sync);
+		zassert_equal(k_work_busy_get(&test_work_blocking), 0);
 	} else {
 		zassert_equal(ret, -EAGAIN);
 	}
